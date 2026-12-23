@@ -8,25 +8,22 @@ const onDevice=p=>p.speech==="local"||p.speech==="local-live";
 // Playback is local to the WebView. Never pass installed voice identifiers to the service.
 function sessionOptions({voiceName,voiceRate,read,micDevice,...options},op) {return {...options,op};}
 const names = {"dry-run":"预演",background:"后台",drive:"前台",guide:"指导"};
-const providers = {ollama:"本机 Ollama",ark:"火山方舟北京区",deepseek:"DeepSeek",raixis:"星图锐识"};
-const directModels = {ark:"coze-2-2-turbo-261215",deepseek:"deepseek-flash"};
-let official=true;
-// Keep a locally chosen destination and sharing scope separate from the official app.
-const prefKey=()=>official?"prefs":"prefs-oss";
+const providers = {custom:"自定义 API",ollama:"本机 Ollama",ark:"火山方舟北京区",deepseek:"DeepSeek"};
+const directModels = {ark:"coze-2-2-turbo-261215",deepseek:"deepseek-flash",custom:""};
+const needsKey = provider => Object.hasOwn(directModels,provider);
+let official=false;
+// Keep a locally chosen destination and sharing scope separate from any official app.
+const prefKey=()=>"prefs-oss";
 const defaults = {mode:"dry-run",scope:"screen",target:"pointer",label:"鼠标所在屏幕",
-  drive:false,confirmRisky:true,pace:1,tolerance:"standard",pointer:true,read:false,speaker:"session",speech:"local",provider:"raixis"};
+  drive:false,confirmRisky:true,pace:1,tolerance:"standard",pointer:true,read:false,speaker:"session",speech:"local",provider:"ollama"};
 function prefs(raw=localStorage.getItem(prefKey())) {
   const p={...defaults,...JSON.parse(raw || "{}")};
   p.read=p.read===true;
   p.voiceName=typeof p.voiceName==="string"?p.voiceName:"";
   p.voiceRate=Number.isFinite(p.voiceRate)?Math.max(.5,Math.min(1.5,p.voiceRate)):1;
-  if(official)p.provider="raixis";
-  else if(typeof p.provider!=="string"||!Object.hasOwn(providers,p.provider))p.provider="";
-  if(p.provider!=="raixis"){
-    if(p.speech!=="whisper-local")p.speech="local";
-  }else if(!["local","local-live","whisper-local","raixis","raixis-live"].includes(p.speech)){
-    p.speech=official?"raixis-live":"local";
-  }
+  if(typeof p.provider!=="string"||!Object.hasOwn(providers,p.provider))p.provider="";
+  if(!["local","local-live","whisper-local","custom-stt"].includes(p.speech))p.speech="local";
+  if(p.speech==="custom-stt"&&p.provider!=="custom")p.speech="local";
   if(!["qwen3-asr:0.6b","qwen3-asr:1.7b"].includes(p.asrModel))p.asrModel="sensevoice:small";
   p.micDevice=typeof p.micDevice==="string"?p.micDevice:"";
   if(!["zh","yue","en","ja","ko"].includes(p.speechLanguage))p.speechLanguage="";
@@ -244,7 +241,7 @@ function settings(){
     document.querySelector("article").scrollTop=0;
     resetMemory();
     resetNotes();
-    if(i===2&&!official&&directModels[p.provider])keyAction("status");
+    if(i===2&&needsKey(p.provider))keyAction("status");
     if(i===4){refresh();memoryAction("read");notesAction("read");}
     if(i===6){loadVersion();}
   }
@@ -287,56 +284,47 @@ function settings(){
   let hostedVoice=false;
   function render(){
     $("modelSummary").textContent=(providers[p.provider]||"请选择模型服务")+"　〉";
-    $("memoryPanel").hidden=$("memorySummary").hidden=!["raixis","ark"].includes(p.provider);
-    if(!official){
-      for(const button of $("providers").children){
-        const active=button.dataset.provider===p.provider;
-        button.classList.toggle("active",active);
-        button.setAttribute("aria-pressed",String(active));
-      }
-      $("chooseProvider").hidden=!!p.provider;
-      $("raixisPanel").hidden=p.provider!=="raixis";
-      $("ollamaPanel").hidden=p.provider!=="ollama";
-      $("directPanel").hidden=!directModels[p.provider];
-      $("directSpeech").hidden=p.provider==="raixis"||!p.provider;
-      $("speech").querySelector('[value="raixis"]').disabled=p.provider!=="raixis";
-      if(directModels[p.provider]){
-        const name=providers[p.provider];
-        $("keyTitle").textContent=name+" API Key";
-        $("directInfo").textContent="任务、画面和控件信息直接发给 "+name+" 的 "+directModels[p.provider]+" 模型，由该服务计费。";
-      }
+    $("memoryPanel").hidden=$("memorySummary").hidden=p.provider!=="ark";
+    for(const button of $("providers").children){
+      const active=button.dataset.provider===p.provider;
+      button.classList.toggle("active",active);
+      button.setAttribute("aria-pressed",String(active));
+    }
+    $("chooseProvider").hidden=!!p.provider;
+    $("ollamaPanel").hidden=p.provider!=="ollama";
+    $("directPanel").hidden=!needsKey(p.provider);
+    $("customFields").hidden=p.provider!=="custom";
+    $("directSpeech").hidden=!p.provider;
+    if(needsKey(p.provider)){
+      const name=providers[p.provider];
+      $("keyTitle").textContent=p.provider==="custom"?"API Key（本机服务可留空）":name+" API Key";
+      $("keySave").textContent=p.provider==="custom"?"保存配置":"保存密钥";
+      $("keyVerify").textContent=p.provider==="custom"?"验证配置":"验证密钥";
+      $("keyRemove").textContent=p.provider==="custom"?"移除配置":"移除密钥";
+      $("directInfo").textContent=p.provider==="custom"
+        ?"任务、画面和控件信息直接发给你填写的 API 服务，由该服务计费。请填写兼容 OpenAI Chat Completions 且支持图片输入的模型。"
+        :"任务、画面和控件信息直接发给 "+name+" 的 "+directModels[p.provider]+" 模型，由该服务计费。";
     }
     voice.disabled=rate.disabled=preview.disabled=!p.read;
     const live=continuous(p), local=onDevice(p);
     $("speech").value=p.speech.replace(/-live$/,"");
     $("speechMode").value=live?"live":"single";
-    $("speechMode").disabled=p.provider!=="raixis"||p.speech==="whisper-local";
+    $("speechMode").disabled=!(p.speech==="local"||p.speech==="local-live");
+    $("speech").querySelector('[value="custom-stt"]').disabled=p.provider!=="custom";
     $("asrModel").value=p.asrModel;
     $("localAsr").hidden=!local;
     $("speechSummary").textContent=(live?"连续语音 · ":"")+
       (local?$("asrModel").selectedOptions[0].text:$("speech").selectedOptions[0].text)+"　〉";
-    $("gatewayVoice").hidden=!live;
+    $("gatewayVoice").hidden=true;
     $("personalVoice").hidden=live;
-    $("liveDisclosure").textContent="点小岛麦克风开始。停顿后，"+
-      (local?"仅将转写文字、所选画面和控件":"将语音、指令、所选画面和控件")+
-      "交给星图锐识，可能消耗锐识积分。前台模式可直接执行任务。点停止或连按两次 Esc 结束，最长 5 分钟。";
-    if(hostedVoice&&p.speech==="raixis-live"){
-      $("liveDisclosure").textContent="本机检测到说话后，锐识会向豆包转发声音和所选画面，包括开口前最多半秒的声音。通话按时长计费，语音回复结束后静默约 5 秒自动断开语音连接，进行中的任务继续执行。点停止或连按两次 Esc 可关麦并停止新增监听费用。";
-    }
     $("speakerSetup").hidden=p.speaker!=="saved";
-    $("speakerHint").textContent={
-      session:"请先独自说一句完整指令。识别到首句有效指令后，本机记住这位说话人，通话结束即清除。请避免旁人先开口。",
-      saved:"请独自连续说话。录入时仅在本机处理，用 Windows 加密保存声纹特征，不保留录音。仅在此模式使用。",
-      off:"不区分说话人。"
-    }[p.speaker]+" 校验可能误判短句和重叠语音，紧急停止请连按两次 Esc。";
     const auto=local&&p.asrModel!=="sensevoice:small";
-    $("languageRow").hidden=p.speech==="raixis"||(auto&&!live);
-    $("languageLabel").textContent=live&&(!local||auto)?"本机预览语言":"口语语言";
-    $("speechHint").textContent={local:"录音留在本机。再次点麦克风结束，转写后可编辑，最长 30 秒。",
+    $("languageRow").hidden=auto&&!live;
+    $("languageLabel").textContent="口语语言";
+    $("speechHint").textContent={local:"录音留在本机。再次点麦克风结束，转写后可编辑，最长 30 秒。交互方式选「连续语音」可自动断句连续对话。",
       "whisper-local":"需自行启动兼容 Whisper 的本机服务（127.0.0.1:8178）。仅单次转写，服务不可用时不会转发云端。",
-      raixis:"每次确认后将录音发至锐识网关，可能消耗积分。转写后可编辑，最长 30 秒。",
-      "local-live":"录音留在本机，自动断句。"+(auto?"SenseVoice 预览，千问完成最终转写。":"")+"执行任务需要登录锐识。",
-      "raixis-live":hostedVoice?"星图锐识 · 实时音视频":"停顿后按句发给星图锐识，消耗锐识积分。回复由本机朗读。"}[p.speech];
+      "custom-stt":"每次录音前会确认，确认后发送给你配置的 API 服务转写。转写后可编辑，最长 30 秒。",
+      "local-live":"录音留在本机，自动断句。"+(auto?"SenseVoice 预览，千问完成最终转写。":"")+"停止请连按两次 Esc 或点停止。"}[p.speech];
     $("summary").textContent=(p.label||"请重新选择")+"　〉";
     [...$("modes").children].forEach(b=>b.classList.toggle("active",b.dataset.mode===p.mode));
     $("hint").textContent={"dry-run":"只预演步骤，不点击或输入。",guide:"显示指引和标注，由你操作。",
@@ -427,7 +415,7 @@ function settings(){
   $("speech").onchange=$("speechMode").onchange=$("asrModel").onchange=()=>{
     stopEnrollment();
     const service=$("speech").value;
-    p.speech=service+($("speechMode").value==="live"&&service!=="whisper-local"?"-live":"");
+    p.speech=service+($("speechMode").value==="live"&&service==="local"?"-live":"");
     p.asrModel=$("asrModel").value;
     showVoice(!continuous(p));
     if(continuous(p)&&p.speaker==="saved")speakerAction("read");
@@ -567,7 +555,7 @@ function settings(){
   }
   async function memoryAction(action,fields={}){
     const n=++memoryVersion, provider=p.provider;
-    if(provider!=="raixis"&&provider!=="ark")return;
+    if(provider!=="ark")return;
     cancelClear();
     $("memoryRoute").textContent="当前服务 · "+providers[provider];
     $("memoryNote").textContent="正在读取…";
@@ -600,87 +588,57 @@ function settings(){
   listen("memory-changed",()=>{
     if(!$("memoryOn").closest("section").hidden)memoryAction("read");
   });
-  const buttons=["login","whoami","logout","recharge"].map($);
-  let accountBusy=false;
-  async function accountAction(op){
-    if(accountBusy)return;
-    accountBusy=true;
-    $("cancelLogin").hidden=op!=="login";
-    buttons.forEach(x=>x.disabled=true);
-    $("accountNote").textContent=op==="whoami"?"正在同步账号…":op==="login"?"请在浏览器中完成登录授权…":"正在退出…";
-    try{
-      const a=await request(op);
-      $("accountBadge").textContent=a.signed?"已登录":a.expired?"已过期":"未登录";
-      $("accountEmail").hidden=!a.signed||!a.email||a.email===a.name;
-      $("accountEmail").textContent=a.email||"";
-      hostedVoice=a.signed===true&&a.realtime===true;
-      $("recharge").hidden=!a.signed;
-      render();
-
-      $("profile").textContent=a.signed?a.name+" · "+a.credits+" 积分":
-        a.expired?"登录已过期，请重新登录":"未登录";
-      $("login").hidden=a.signed;
-      $("logout").hidden=!a.signed;
-      $("accountNote").textContent=a.debt>0?"当前欠费 "+a.debt+" 积分，请充值后继续使用。":a.signed&&a.credits<=0?"积分不足，请充值后继续使用。":"";
-    }catch(e){
-      if(op==="whoami"){
-        $("accountBadge").textContent="未同步";
-        $("accountEmail").hidden=$("recharge").hidden=true;
-        hostedVoice=false;render();
-        $("profile").textContent="账号状态暂时无法确认";
-        $("login").hidden=$("logout").hidden=false;
-      }
-      $("accountNote").textContent=String(e);
-    }finally{
-      accountBusy=false;
-      $("cancelLogin").hidden=true;
-      buttons.forEach(x=>x.disabled=false);
-    }
-  }
-  buttons.filter(b=>b.id!=="recharge").forEach(b=>b.onclick=()=>accountAction(b.id));
-  $("recharge").onclick=async()=>{
-    try{await request("recharge");}catch(e){$("accountNote").textContent=String(e);}
-  };
-  $("cancelLogin").onclick=()=>panel("cancel-login");
-  addEventListener("storage",e=>{if(e.key==="raixisBalanceRefresh"&&p.provider==="raixis")accountAction("whoami");});
   // Keys are submitted only to the native settings channel. Never store them in preferences or task requests.
   let keyBusy=false, keySaved=false;
+  const customFields=()=>({baseUrl:$("customBaseUrl").value.trim(),model:$("customModel").value.trim(),sttModel:$("customSttModel").value.trim()});
+  const customDraft=()=>!!($("customBaseUrl").value.trim()&&$("customModel").value.trim());
   function clearKey(){
     $("providerKey").value="";
     $("providerKey").oninput();
   }
+  function keyButtons(){
+    if(!needsKey(p.provider))return;
+    const draft=!!$("providerKey").value.trim(), ready=p.provider!=="custom"||customDraft();
+    $("keySave").disabled=keyBusy||!ready||(!draft&&p.provider!=="custom");
+    $("keyVerify").disabled=$("keyRemove").disabled=keyBusy||!keySaved||draft||!ready;
+  }
   async function keyAction(op){
     const provider=p.provider, field=$("providerKey");
-    if(keyBusy||!directModels[provider])return;
+    if(keyBusy||!needsKey(provider))return;
     keyBusy=true;
-    const data=op==="save"?{key:field.value.trim()}:{};
-    clearKey();
+    const data=op==="save"?{key:field.value.trim(),...(provider==="custom"?customFields():{})}:{};
+    if(op==="save")clearKey();
     field.disabled=true;
     for(const b of $("providers").children)b.disabled=true;
-    $("keyNote").textContent=op==="verify"?"等待确认并查询模型列表…":"正在读取本机设置…";
+    $("keyNote").textContent=op==="verify"?"等待确认并查询模型列表…":op==="save"?"正在保存…":"正在读取本机设置…";
     try{
       const result=await request(provider+"_"+op,data);
       keySaved=result.saved;
+      if(provider==="custom"&&op==="status"&&result.baseUrl!==undefined){
+        $("customBaseUrl").value=result.baseUrl||"";
+        $("customModel").value=result.model||"";
+        $("customSttModel").value=result.sttModel||"";
+      }
       $("keyNote").textContent=result.status===200
-        ?(result.visible?"密钥有效，模型列表中可见当前模型。尚未验证推理权限。":"密钥有效，列表中未找到当前模型。请核对模型权限。")
+        ?(result.visible?"连接正常，模型列表中可见当前模型。尚未验证推理权限。":"连接正常，列表中未找到当前模型。请核对模型名称。")
         :result.status?"模型列表查询失败（HTTP "+result.status+"），请检查密钥和账号权限。"
-        :keySaved?"已在本机加密保存。":"尚未保存密钥。";
+        :op==="save"?(provider==="custom"?"配置已在本机加密保存。":"密钥已在本机加密保存。"):
+        op==="verify"?"验证完成。":keySaved?"已保存。":"尚未保存。";
+      if(provider==="custom"&&op==="save")render();
     }catch(e){$("keyNote").textContent=String(e);}
     finally{
-      keyBusy=false;field.disabled=false;field.oninput();
-      field.placeholder=keySaved?"输入新密钥可替换原密钥":"粘贴你的 "+providers[provider]+" API Key";
+      keyBusy=false;field.disabled=false;
+      field.placeholder=keySaved?(provider==="custom"?"输入新密钥可替换原密钥（留空保持不变）":"输入新密钥可替换原密钥"):"粘贴你的 "+providers[provider]+" API Key";
       for(const b of $("providers").children)b.disabled=false;
+      keyButtons();
     }
   }
-  if(!official){
+  {
     const template=$("sourceModels");
     template.replaceWith(template.content.cloneNode(true));
     const box=$("providerKey");
-    box.oninput=()=>{
-      const draft=!!box.value.trim();
-      $("keySave").disabled=keyBusy||!draft;
-      $("keyVerify").disabled=$("keyRemove").disabled=keyBusy||!keySaved||draft;
-    };
+    box.oninput=keyButtons;
+    for(const id of ["customBaseUrl","customModel","customSttModel"])$(id).oninput=keyButtons;
     listen("cancel-recording",clearKey);
     addEventListener("pagehide",clearKey);
     document.addEventListener("visibilitychange",()=>{if(document.hidden)clearKey();});
@@ -693,10 +651,10 @@ function settings(){
       if(keyBusy||p.provider===b.dataset.provider)return;
       keySaved=false;box.placeholder="";clearKey();
       p.provider=b.dataset.provider;
-      if(p.provider!=="raixis"&&p.speech!=="whisper-local")p.speech="local";
-      save(p);render();
-      if(p.provider==="raixis")accountAction("whoami");
-      else if(directModels[p.provider])keyAction("status");
+      if(!["local","local-live"].includes(p.speech)&&p.speech!=="whisper-local"&&p.speech!=="custom-stt")p.speech="local";
+      if(p.speech==="custom-stt"&&p.provider!=="custom")p.speech="local";
+      save(p);render();keyButtons();
+      if(needsKey(p.provider))keyAction("status");
     };
   }
   let updateBusy=false;
@@ -723,7 +681,7 @@ function settings(){
         $("updateNote").textContent="发现小版本更新 "+r.version+"（约 "+mb+" MB），无需重装，下次任务立即生效。";
       }else if(r.status==="available"){
         $("updateNote").textContent="发现新版本 "+r.version+"（包含底层组件升级）。"+
-          (official?"请前往官方发布页下载新版安装包。":"如需继续使用自备密钥或本机模型，请更新源码后重新构建。官网安装包需要登录锐识账号。");
+          "如需继续使用自备密钥或本机模型，请更新源码后重新构建。";
       }else if(r.status==="up_to_date"){
         $("updateNote").textContent="已是最新版本（"+(r.current||$("appVersion").textContent)+"）。";
       }else{
@@ -765,7 +723,6 @@ function settings(){
   addEventListener("storage",e=>{if(e.key==="state")$("service").textContent=e.newValue;});
   render();page(0);
   if(p.speaker==="saved")speakerAction("read");
-  if(p.provider==="raixis")accountAction("whoami");
 }
 
 // Paint only the surface at monitor resolution. Text, icons and input stay
@@ -878,14 +835,14 @@ function island(){
   const destination=p=>{
     const scope=p.scope==="screen"?"整屏 "+(p.target==="pointer"?"鼠标所在屏":p.label):p.label;
     const mode=names[p.mode]+(!p.confirmRisky&&["drive","background"].includes(p.mode)?"直接执行":"");
-    const provider=p.provider==="raixis"?"锐识网关":providers[p.provider]||"请选择模型服务";
+    const provider=providers[p.provider]||"请选择模型服务";
     return [mode,provider,p.target?scope:"请选择共享范围"].join(" · ");
   };
   function ready(){
-    const p=prefs(), gateway=continuous(p);
+    const p=prefs(), gateway=continuous(p)&&p.provider==="raixis", localLive=p.speech==="local-live";
     const check={session:" · 本次自动识别说话人",saved:" · 使用本机声纹",off:""}[p.speaker]||"";
-    $("mic").title=gateway?"开始连续语音 · "+(onDevice(p)?"本机转写 + 锐识任务":"锐识网关")+check:"开始语音转写";
-    say(gateway?"连续语音":"随时听候",destination(p));
+    $("mic").title=localLive?"开始连续语音 · 本机识别":gateway?"开始连续语音 · "+(onDevice(p)?"本机转写 + 锐识任务":"锐识网关")+check:"开始语音转写";
+    say(gateway||localLive?"连续语音":"随时听候",destination(p));
   }
   let live=null;
   async function liveCall(p){
@@ -1036,7 +993,95 @@ function island(){
         else say(gateway?"连续语音中断":"实时音视频中断",String(e),"failure_visible");
       }
     }
-    finally{close();live=null;state(false);localStorage.setItem("raixisBalanceRefresh",String(Date.now()));}
+    finally{close();live=null;state(false);}
+  }
+  // Continuous local voice: Silero-free energy VAD in the WebView, bundled SenseVoice ASR,
+  // then the normal task pipeline to whichever model service is selected. No cloud live API.
+  async function localListen(p){
+    edit(false);
+    if(!p.provider||!p.target){say("无法开始连续语音",p.provider?"请选择共享范围":"请选择模型服务");panel("settings");return;}
+    const gen=++generation;
+    let stream,ctx,proc,signal,closed=false,processing=false,chunks=[],speech=false,silence=0;
+    const finish=()=>{
+      if(closed)return;closed=true;
+      if(proc){proc.onaudioprocess=null;proc.disconnect();}
+      signal?.close();signal=null;
+      stream?.getTracks().forEach(t=>t.stop());
+      if(ctx&&ctx.state!=="closed")ctx.close();
+      if(live&&live.close===finish)live=null;
+      voiceSignal("idle");state(false);
+    };
+    live={close:finish,gateway:false,connected:false};
+    state(true);panel("clear");stopSpeech();
+    voiceSignal("loading");say("正在加载语音","正在连接麦克风");
+    async function handle(audio){
+      processing=true;voiceSignal("idle");
+      try{
+        let total=0;for(const a of audio)total+=a.length;
+        const merged=new Float32Array(total);let off=0;
+        for(const a of audio){merged.set(a,off);off+=a.length;}
+        const pcm=new Int16Array(merged.length);
+        for(let i=0;i<merged.length;i++){const v=Math.max(-1,Math.min(1,merged[i]));pcm[i]=v<0?v*32768:v*32767;}
+        const bytes=new Uint8Array(pcm.buffer);let s="";
+        for(let i=0;i<bytes.length;i+=4096)s+=String.fromCharCode(...bytes.subarray(i,i+4096));
+        say("正在识别","本机语音转写");
+        const {text}=await request("voice",{pcm:btoa(s),speech:"local",speechLanguage:p.speechLanguage,asrModel:p.asrModel,journalId});
+        if(gen!==generation||closed)return;
+        if(!text?.trim()){say("继续聆听","没有听清，请再说一遍");return;}
+        say("已识别 · 正在处理",text,"transcript_visible");
+        const answer=await request("task",{...p,text,journalId});
+        if(gen!==generation||closed)return;
+        say(answer.needs_input?"需要补充":"回复",answer.text,"answer_visible");
+        const reading=prefs().read&&!!answer.text?.trim();
+        if(reading){
+          await new Promise(resolve=>{
+            let done=false;const end=err=>{if(done)return;done=true;if(err&&gen===generation&&!closed)say("回复",answer.text+" · "+err);resolve();};
+            readReply(answer.text,prefs(),end);setTimeout(end,Math.min(60000,4000+answer.text.length*220));
+          });
+        }
+        if(gen!==generation||closed)return;
+        say("继续聆听","请直接说话");
+      }catch(err){
+        if(gen!==generation||closed)return;
+        say("本句未完成",String(err),"failure_visible");
+      }finally{
+        processing=false;
+        if(gen===generation&&!closed)voiceSignal("listening");
+      }
+    }
+    try{
+      ctx=new AudioContext({sampleRate:24000});await ctx.resume();
+      if(gen!==generation||closed)return;
+      stream=await navigator.mediaDevices.getUserMedia(micOptions(p));
+      if(gen!==generation||closed){stream.getTracks().forEach(t=>t.stop());return;}
+      signal=watchCapture(stream,()=>!processing&&!closed);
+      stream.getAudioTracks()[0].onended=()=>{if(gen===generation&&!closed)panel("stop");};
+      proc=ctx.createScriptProcessor(1024,1,1);
+      proc.onaudioprocess=e=>{
+        for(let c=0;c<e.outputBuffer.numberOfChannels;c++)e.outputBuffer.getChannelData(c).fill(0);
+        if(gen!==generation||closed||processing)return;
+        const data=e.inputBuffer.getChannelData(0);
+        let sum=0;for(let i=0;i<data.length;i++)sum+=data[i]*data[i];
+        const rms=Math.sqrt(sum/data.length);
+        if(!speech){
+          if(rms>0.012){speech=true;silence=0;chunks=[new Float32Array(data)];}
+          return;
+        }
+        chunks.push(new Float32Array(data));
+        if(rms<0.008)silence++;else silence=0;
+        if(silence>=18||chunks.length>=420){
+          const audio=chunks;clearTimeout(proc._gap);
+          chunks=[];speech=false;silence=0;
+          if(audio.length>=10)handle(audio);
+        }
+      };
+      proc.connect(ctx.destination);
+      voiceSignal("listening");
+      say("正在听 · 本机连续语音",destination(p));
+    }catch(e){
+      finish();
+      if(gen===generation)say("无法开始连续语音",e?.name==="OverconstrainedError"?"所选麦克风不可用，请重新选择设备":"请检查麦克风权限","failure_visible");
+    }
   }
   addEventListener("pagehide",()=>{if(live){generation++;live.close();panel("stop");}});
   let editing=null;
@@ -1125,6 +1170,7 @@ function island(){
     if(recording){if(recorder?.state==="recording")recorder.stop();return;}
     if(busy)return;
     stopSpeech();
+    if(prefs().speech==="local-live")return localListen(prefs());
     if(continuous(prefs()))return liveCall(prefs());
     edit(false);const gen=++generation, recordingPrefs=prefs();let stream,signal;
     try{
@@ -1140,7 +1186,7 @@ function island(){
         if(gen!==generation)return;
         const {speech,speechLanguage,asrModel}=recordingPrefs;
         if(speech!==prefs().speech||asrModel!==prefs().asrModel){say("语音设置已变化","请重新录音");return;}
-        state(true);say("语音转写",speech==="raixis"?"请确认本次录音":"正在本机识别");
+        state(true);say("语音转写",speech==="custom-stt"?"请确认本次录音":"正在本机识别");
         try{
           const ctx=new OfflineAudioContext(1,1,24000);
           const data=await ctx.decodeAudioData(await new Blob(parts).arrayBuffer());

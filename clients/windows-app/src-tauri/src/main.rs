@@ -39,7 +39,7 @@ fn official_build() -> bool {
 fn key_operation(op: &str) -> bool {
     matches!(
         op.split_once('_'),
-        Some(("ark" | "deepseek", "status" | "save" | "verify" | "remove"))
+        Some(("ark" | "deepseek" | "custom", "status" | "save" | "verify" | "remove"))
     )
 }
 

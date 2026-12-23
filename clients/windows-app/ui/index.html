@@ -29,32 +29,32 @@
 <h3>模型与服务</h3>
 <template id="sourceModels">
 <div class="segments" id="providers" aria-label="选择模型服务">
-<button data-provider="ollama">本机 Ollama</button><button data-provider="ark">火山方舟</button>
-<button data-provider="deepseek">DeepSeek</button><button data-provider="raixis">星图锐识</button></div>
+<button data-provider="custom">自定义 API</button><button data-provider="ollama">本机 Ollama</button>
+<button data-provider="ark">火山方舟</button><button data-provider="deepseek">DeepSeek</button></div>
 <p id="chooseProvider" role="status" hidden>已保存的模型服务不可用，请重新选择。</p>
 <div id="ollamaPanel" hidden>
 <label for="ollamaModel">本机视觉模型<span>localhost:11434</span></label>
 <input id="ollamaModel" type="text" maxlength="128" spellcheck="false" autocomplete="off" placeholder="qwen3-vl:4b-instruct">
-<p>启动 Ollama，填写已安装的视觉模型名称。指令、画面和控件信息交给本机 Ollama 服务处理，无需密钥或锐识账号。</p>
+<p>启动 Ollama，填写已安装的视觉模型名称。指令、画面和控件信息交给本机 Ollama 服务处理，无需密钥。</p>
 </div>
 <div id="directPanel" hidden>
+<div id="customFields" hidden>
+<label for="customBaseUrl">API Base URL<span>OpenAI 兼容，如 https://api.example.com/v1</span></label>
+<input id="customBaseUrl" type="text" maxlength="512" spellcheck="false" autocomplete="off" placeholder="https://api.example.com/v1">
+<label for="customModel">模型名称<span>需支持图片输入</span></label>
+<input id="customModel" type="text" maxlength="128" spellcheck="false" autocomplete="off" placeholder="例如 gpt-4o、qwen-vl-max">
+<label for="customSttModel">云端转写模型<span>可选，如 whisper-1</span></label>
+<input id="customSttModel" type="text" maxlength="128" spellcheck="false" autocomplete="off" placeholder="留空则不启用云端转写">
+</div>
 <label id="keyTitle" for="providerKey"></label>
 <input id="providerKey" type="password" maxlength="4096" autocomplete="off" spellcheck="false">
 <div class="actions"><button id="keySave" disabled>保存密钥</button><button id="keyVerify" disabled>验证密钥</button><button id="keyRemove" disabled>移除密钥</button></div>
 <p id="keyNote" role="status"></p>
 <p id="directInfo"></p>
-<p>密钥在当前 Windows 用户下加密保存。验证时经你确认后只查询模型列表，不发送画面和指令。</p>
+<p>配置与密钥在当前 Windows 用户下加密保存。验证时经你确认后只查询模型列表，不发送画面和指令。</p>
 </div>
-<p id="directSpeech" hidden>可打字或使用本机单次语音转写。连续语音需要选择星图锐识并登录。</p>
+<p id="directSpeech" hidden>可打字或使用本机语音转写。连续语音使用本机识别，无需锐识账号。</p>
 </template>
-<div id="raixisPanel" class="accountCard">
-<div class="accountHeader"><img src="mark.png" alt=""><strong>星图锐识账号</strong><span id="accountBadge">正在同步</span></div>
-<p>在浏览器中注册或登录，使用锐识积分进行语音对话、看屏和桌面操作。无需填写 API 密钥。</p>
-<div class="accountDetails"><strong id="profile" aria-live="polite"></strong><div id="accountEmail" hidden></div></div>
-<div class="actions">
-<button id="login" hidden>登录 / 注册锐识账号</button><button id="cancelLogin" hidden>取消登录</button><button id="whoami">刷新</button><button id="recharge" hidden>充值积分</button><button id="logout" hidden>退出登录</button></div>
-<p id="accountNote" role="status"></p>
-</div>
 <button class="row" data-jump="3">语音设置<span>选择对话方式　〉</span></button>
 </section>
 <section hidden>
@@ -62,7 +62,7 @@
 <p id="journalNotice" hidden>本机诊断版记录转写、操作与回复的时间，不保存对话正文、录音或截图。</p>
 <label>麦克风<select id="micDevice"><option value="">系统默认</option></select></label>
 <p id="micHint" role="status"></p>
-<label>语音服务<select id="speech"><option value="local">本机识别</option><option value="whisper-local">本机 Whisper 服务</option><option value="raixis">星图锐识 · 云端转写</option></select></label>
+<label>语音服务<select id="speech"><option value="local">本机识别</option><option value="whisper-local">本机 Whisper 服务</option><option value="custom-stt">云端转写 · 自定义 API</option></select></label>
 <label>交互方式<select id="speechMode"><option value="single">单次录音</option><option value="live">连续语音</option></select></label>
 <div id="localAsr" hidden>
 <label>本地语音模型<select id="asrModel"><option value="sensevoice:small">SenseVoice Small · 内置</option><option value="qwen3-asr:0.6b">千问 Qwen3-ASR 0.6B</option><option value="qwen3-asr:1.7b">千问 Qwen3-ASR 1.7B</option></select></label>
@@ -84,7 +84,7 @@
 <h3>个人声纹（单次转写）</h3>
 <label>只响应我的声音<input id="ownerOnly" type="checkbox" disabled></label>
 <p>可选。首次准备从 GitHub 和 Hugging Face 下载约 30 MB 模型。录制只在本机进行，仅保存加密的声纹特征。删除声纹会关闭过滤。</p>
-<p>开启后，单次转写会先核对声纹。锐识连续语音单独使用说话人校验。短句可能被漏听。声纹不能替代身份验证。紧急停止请连按两次 Esc。</p>
+<p>开启后，单次转写会先核对声纹。短句可能被漏听。声纹不能替代身份验证。紧急停止请连按两次 Esc。</p>
 <div class="actions">
 <button id="voicePrepare" disabled>准备声纹模型</button>
 <button id="voiceRecord" hidden>开始录制</button>

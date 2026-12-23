@@ -35,7 +35,16 @@ DIRECT = {
     "ark": ("火山方舟北京区", ARK_SEED, "ARK_API_KEY"),
     "deepseek": ("DeepSeek", DEEPSEEK_FLASH, "DEEPSEEK_API_KEY"),
 }
-RECIPIENTS = {"ark": ARK_RECIPIENT, "raixis": RECIPIENT, "deepseek": DEEPSEEK_RECIPIENT, "ollama": LOCAL_RECIPIENT}
+CUSTOM_PREFIX = b"stardive-custom-v1\0"
+CUSTOM_RECIPIENT = "hosted services the brain sends screen, text or audio to: your configured OpenAI-compatible API (planner)"
+MODEL_RE = re.compile(r"[\w.:/-]{1,128}", re.ASCII)
+RECIPIENTS = {
+    "ark": ARK_RECIPIENT,
+    "raixis": RECIPIENT,
+    "deepseek": DEEPSEEK_RECIPIENT,
+    "ollama": LOCAL_RECIPIENT,
+    "custom": CUSTOM_RECIPIENT,
+}
 MODES = {"dry-run": "预演", "guide": "指导", "background": "后台操作", "drive": "前台控制"}
 send_lock = threading.Lock()
 
@@ -348,12 +357,158 @@ def key_settings(req):
         raise Failure("无法更新本机加密密钥，请检查 Windows 用户权限。") from None
 
 
+def custom_path():
+    path = Path.home() / ".stardive" / "custom_api.bin"
+    if path.parent.is_symlink() or path.parent.is_junction() or path.is_symlink():
+        raise Failure("配置目录异常。")
+    return path
+
+
+def load_custom():
+    """Decode the DPAPI-protected custom endpoint settings. Never returns partial data."""
+    try:
+        path = custom_path()
+        if not path.is_file() or path.stat().st_size > 16384:
+            return None
+        raw = _windows_session_bytes(path.read_bytes(), protect=False)
+        if not raw.startswith(CUSTOM_PREFIX):
+            return None
+        data = json.loads(raw[len(CUSTOM_PREFIX) :].decode("utf-8"))
+        if not isinstance(data, dict):
+            return None
+        return data
+    except (OSError, ValueError, UnicodeError, Failure):
+        return None
+
+
+def check_custom_url(value):
+    from urllib.parse import urlsplit
+
+    url = value.strip() if isinstance(value, str) else ""
+    if not 8 <= len(url) <= 512:
+        raise Failure("请填写有效的 API Base URL，例如 https://api.example.com/v1。")
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        _ = parts.port
+    except ValueError:
+        raise Failure("API Base URL 格式不正确。") from None
+    if parts.scheme not in ("http", "https") or not host or parts.username or parts.password:
+        raise Failure("请填写以 http:// 或 https:// 开头、不含账号密码的 API Base URL。")
+    if parts.query or parts.fragment:
+        raise Failure("API Base URL 不要包含查询参数或片段。")
+    loopback = host in ("localhost", "::1") or host.startswith("127.")
+    if parts.scheme == "http" and not loopback:
+        raise Failure("除本机地址外，请使用 https:// 的 API Base URL。")
+    return url.rstrip("/")
+
+
+def check_custom_model(value, *, optional=False):
+    model = value.strip() if isinstance(value, str) else ""
+    if not model and optional:
+        return ""
+    if not MODEL_RE.fullmatch(model):
+        raise Failure("请填写模型名称，仅限字母、数字、下划线、点、冒号、斜杠和连字符，最长 128 个字符。")
+    return model
+
+
+def custom_settings(req):
+    op = req["op"].split("_", 1)[1]
+    data = load_custom() or {}
+    if op == "status":
+        return dict(
+            saved=bool(data.get("baseUrl") and data.get("model")),
+            baseUrl=data.get("baseUrl", ""),
+            model=data.get("model", ""),
+            sttModel=data.get("sttModel", ""),
+            hasKey=bool(data.get("key")),
+        )
+    if op == "save":
+        base_url = check_custom_url(req.get("baseUrl"))
+        model = check_custom_model(req.get("model"))
+        stt_model = check_custom_model(req.get("sttModel"), optional=True)
+        draft = req.get("key")
+        if isinstance(draft, str) and draft.strip():
+            key = check_key_format(draft)
+        elif draft == "" or draft is None:
+            key = data.get("key", "") if data.get("baseUrl") == base_url else ""
+        else:
+            raise Failure("请填写有效的 API Key。")
+        payload = dict(baseUrl=base_url, model=model, sttModel=stt_model, key=key)
+        blob = _windows_session_bytes(
+            CUSTOM_PREFIX + json.dumps(payload, ensure_ascii=True).encode("utf-8"), protect=True
+        )
+        path = custom_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete_on_close=False) as tmp:
+                tmp.write(blob)
+                tmp.close()
+                os.replace(tmp.name, path)
+        except OSError:
+            raise Failure("无法更新本机加密配置，请检查 Windows 用户权限。") from None
+        return dict(saved=True, baseUrl=base_url, model=model, sttModel=stt_model, hasKey=bool(key))
+    if op == "remove":
+        if not confirm("移除自定义 API", "从当前 Windows 用户中移除 StarDive 保存的自定义 API 配置和密钥？"):
+            raise Failure("已取消移除。")
+        try:
+            custom_path().unlink(missing_ok=True)
+        except OSError:
+            raise Failure("无法移除本机配置，请检查 Windows 用户权限。") from None
+        return dict(saved=False)
+    if op == "verify":
+        base_url, model = data.get("baseUrl"), data.get("model")
+        if not base_url or not model:
+            raise Failure("请先保存自定义 API 地址和模型。")
+        key = data.get("key") or ""
+        if key:
+            check_key_format(key)
+        if not confirm(
+            "验证自定义 API",
+            f"使用已保存的配置向 {base_url} 查询一次模型列表？不发画面或指令，不调用推理。",
+        ):
+            raise Failure("已取消验证。")
+        check_custom_url(base_url)
+        import httpx
+
+        try:
+            headers = {"Authorization": "Bearer " + key} if key else {}
+            with httpx.Client(trust_env=False, follow_redirects=False, timeout=12) as client:
+                resp = client.get(base_url + "/models", headers=headers)
+            status = resp.status_code
+            if status != 200:
+                return dict(saved=True, status=status, visible=False)
+            models = resp.json()["data"]
+            if not isinstance(models, list) or not all(
+                isinstance(m, dict) and isinstance(m.get("id"), str) for m in models
+            ):
+                raise ValueError
+            return dict(saved=True, status=200, visible=model in {m["id"] for m in models})
+        except httpx.HTTPError:
+            raise Failure("自定义 API 模型列表请求未完成，请检查 Base URL 和网络连接。") from None
+        except (ValueError, KeyError, TypeError):
+            raise Failure("自定义 API 模型列表格式异常，请确认该服务兼容 OpenAI /v1/models。") from None
+    raise Failure("未知配置操作。")
+
+
 def task_service(provider, req):
     """Select the disclosed task destination. No key or endpoint comes from the task request."""
     if provider == "raixis":
+        if not is_official_build():
+            raise Failure("此构建不包含锐识账号服务，请在「模型与语音」配置自定义 API、本机 Ollama 或自备密钥。")
         return RAIXIS_SEED, "星图锐识", "可能消耗锐识积分", {}
     if is_official_build():
         raise Failure("官方版仅支持锐识账号接入，请先登录锐识账号。")
+    if provider == "custom":
+        data = load_custom()
+        if not data or not data.get("baseUrl") or not data.get("model"):
+            raise Failure("请先在「模型与语音 → 模型与服务」配置自定义 API 的 Base URL 和模型名称。")
+        base_url = check_custom_url(data["baseUrl"])
+        model = check_custom_model(data["model"])
+        keys = {"FREEFALL_OPENAI_COMPATIBLE_BASE_URL": base_url}
+        if data.get("key"):
+            keys["OPENAI_COMPATIBLE_API_KEY"] = check_key_format(data["key"])
+        return f"openai-compatible:{model}", "自定义 API", "由你配置的 API 服务计费", keys
     if provider == "ollama":
         model = req.get("ollamaModel")
         if (
@@ -376,6 +531,13 @@ def task_service(provider, req):
 def problem(message, provider="raixis"):
     if provider == "ollama":
         return "请检查本机 Ollama 服务是否已启动，所选模型是否已安装并支持看图。"
+    if provider == "custom":
+        if re.search(r"\bHTTP 401\b", message):
+            return "自定义 API 鉴权失败（401），请检查 API Key。"
+        if re.search(r"\bHTTP (402|429)\b", message):
+            status = re.search(r"\bHTTP (402|429)\b", message)[1]
+            return "自定义 API 请求受限或余额不足（" + status + "），请检查服务账号。"
+        return "自定义 API 请求未完成，请检查 Base URL、模型名称和网络连接。"
     for notice in (
         "锐识实时语音请求无效",
         "锐识登录已过期，请重新登录",
@@ -540,8 +702,24 @@ def scope(req):
     raise Failure("请重新选择共享范围。")
 
 
+def expected_recipient(provider):
+    if provider == "custom":
+        from urllib.parse import urlsplit
+
+        data = load_custom() or {}
+        url = data.get("baseUrl") or ""
+        host = urlsplit(url).hostname or "" if url else ""
+        if not host or host in ("localhost", "::1") or host.startswith("127."):
+            return LOCAL_RECIPIENT
+        return (
+            "hosted services the brain sends screen, text or audio to: "
+            f"the OpenAI-compatible server at {host} (planner)"
+        )
+    return RECIPIENTS.get(provider)
+
+
 def verified(probe, provider="raixis"):
-    expected = RECIPIENTS.get(provider)
+    expected = expected_recipient(provider)
     return (
         "brain verified: it is the brain this launch started" in probe.splitlines()
         and "connected, no screen sent" in probe
@@ -1320,7 +1498,7 @@ class Task:
                         break
                 except OSError:
                     time.sleep(0.12)
-            probe = sp.run([CLIENT, "--brain", url], timeout=12, env=env, **options)
+            probe = sp.run([CLIENT, "--brain", url], timeout=12, env={**env, **service_keys}, **options)
             if probe.returncode or not verified(probe.stdout.decode("utf8", "replace"), self.provider):
                 raise Failure("本机服务身份或接收方不符，已取消共享。")
             if not island:
@@ -1481,6 +1659,10 @@ def run(req, extra=b""):
             raise Failure(str(exc)) from None
         except Exception:
             raise Failure("无法准备本地声纹，请检查网络、模型及本机存储权限。") from None
+    if op in ("custom_status", "custom_save", "custom_verify", "custom_remove"):
+        if is_official_build():
+            raise Failure("当前版本不支持自定义 API。")
+        return custom_settings(req)
     if op in (
         "seed_status",
         "seed_save",
@@ -1517,9 +1699,10 @@ def run(req, extra=b""):
         from freefall.server.windows_memory import Memory
 
         provider = req.get("provider", "raixis")
-        if provider != "raixis" and is_official_build():
-            raise Failure("官方版仅支持锐识账号服务。")
-        if provider not in ("raixis", "ark"):
+        if is_official_build():
+            if provider != "raixis":
+                raise Failure("官方版仅支持锐识账号服务。")
+        elif provider != "ark":
             raise Failure("当前模型服务没有本机记忆。")
         try:
             return Memory(provider).update(req)
@@ -1635,15 +1818,36 @@ def transcribe_voice(req, timeline):
     if model == "whisper-local":
         # The desktop switch names one specific local service. Ignore CLI overrides.
         os.environ.pop("FREEFALL_WHISPER_LOCAL_BASE_URL", None)
+    custom_stt = None
+    if req.get("speech") == "custom-stt":
+        data = load_custom() or {}
+        if not data.get("baseUrl") or not data.get("sttModel"):
+            raise Failure("请先在「模型与语音 → 模型与服务」填写自定义 API 的 Base URL 和云端转写模型。")
+        stt_base = check_custom_url(data["baseUrl"])
+        stt_model = check_custom_model(data["sttModel"])
+        stt_key = data.get("key") or ""
+        if stt_key:
+            check_key_format(stt_key)
+        if not confirm("云端转写", f"仅将本次录音发送给 {stt_base} 转为文字？"):
+            raise Failure("已取消转写")
+        custom_stt = (stt_model, stt_key or None, stt_base)
+        model = "custom-stt"
     if req.get("speech") == "raixis":
+        if not is_official_build():
+            raise Failure("此构建不包含锐识云端转写，请改用本机识别或自定义云端转写。")
         if not confirm("语音转写", "仅将本次录音发送给星图锐识转为文字？可能消耗积分。"):
             raise Failure("已取消转写")
         allowed_account()
         model = RAIXIS_SEED
-    timeline.add("asr_request" if model == RAIXIS_SEED else "local_asr_request")
-    os.environ["STARDIVE_SPEECH_LANGUAGE"] = speech_language(req) if model != RAIXIS_SEED else ""
+    timeline.add("asr_request" if model in (RAIXIS_SEED, "custom-stt") else "local_asr_request")
+    os.environ["STARDIVE_SPEECH_LANGUAGE"] = speech_language(req) if model not in (RAIXIS_SEED, "custom-stt") else ""
     try:
-        if model.startswith("qwen3-asr:"):
+        if model == "custom-stt":
+            from freefall.audio.stt import OpenAITranscription
+
+            cloud = OpenAITranscription(custom_stt[0], custom_stt[1], custom_stt[2], "openai-compatible", speech_language(req))
+            text = clean_transcript(asyncio.run(cloud.transcribe(pcm, 24000)))
+        elif model.startswith("qwen3-asr:"):
             from freefall.audio.windows_asr import recognizer
 
             text = clean_transcript(asyncio.run(recognizer(model).transcribe(pcm, 24000)))
@@ -1652,6 +1856,8 @@ def transcribe_voice(req, timeline):
     except Exception:
         if model == "whisper-local":
             raise Failure("本机 Whisper 转写失败，请检查 127.0.0.1:8178 上的语音服务。") from None
+        if model == "custom-stt":
+            raise Failure("云端转写失败，请检查自定义 API 地址、密钥和转写模型。") from None
         raise
     if not text:
         raise Failure("没有识别到语音，请重试。")
@@ -1666,7 +1872,7 @@ if __name__ == "__main__":
         request, extra = read_request()
         if request.get("op") == "voice":
             # Cloud speech can spend another minute waiting for consent.
-            limit = 110 if request.get("speech") == "raixis" else 45
+            limit = 110 if request.get("speech") in ("raixis", "custom-stt") else 45
             threading.Thread(target=watch_voice, args=(limit, extra), daemon=True).start()
         elif request.get("op") in (
             "asr_model",
@@ -1676,6 +1882,8 @@ if __name__ == "__main__":
             "ark_verify",
             "deepseek_remove",
             "deepseek_verify",
+            "custom_remove",
+            "custom_verify",
         ):
             threading.Thread(target=watch_shutdown, daemon=True).start()
         if request.get("op") in ("task", "voice", "live"):
@@ -1685,7 +1893,7 @@ if __name__ == "__main__":
                 dict(
                     event="route",
                     speech=route
-                    if route in ("local", "local-live", "whisper-local", "raixis", "raixis-live")
+                    if route in ("local", "local-live", "whisper-local", "custom-stt", "raixis", "raixis-live")
                     else None,
                     model=model
                     if route in ("local", "local-live")

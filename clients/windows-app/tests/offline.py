@@ -23,6 +23,7 @@ import bridge  # noqa: E402 - scrub inherited provider credentials before loadin
 TRACE = "a13f" * 8
 FAKE_KEY = "synthetic-ark-only"
 DS_KEY = "synthetic-ds-only"
+CUSTOM_KEY = "synthetic-custom-only"
 
 
 def fake_http(port, provider):
@@ -49,6 +50,24 @@ def fake_http(port, provider):
                     request=request,
                 )
             return httpx.Response(401, json={"error": {"message": "private-fixture " + DS_KEY}}, request=request)
+        if provider == "custom":
+            assert str(request.url) == "https://fixture.invalid/v1/chat/completions"
+            assert request.headers.get("Authorization") == "Bearer " + CUSTOM_KEY
+            payload = json.loads(request.content)
+            assert payload["model"] == "fixture-vision" and payload["stream"]
+            assert "data:image/jpeg;base64," in str(payload["messages"])
+            assert "describe the test image" in str(payload["messages"])
+            print("fixture-request", flush=True)
+            if os.environ.get("FIXTURE_SUCCESS") == "1":
+                answer = 'say "sample-vision-ok"\ndone "sample-vision-ok"\n'
+                event = {"choices": [{"delta": {"content": answer}, "finish_reason": "stop"}]}
+                return httpx.Response(
+                    200,
+                    headers={"content-type": "text/event-stream"},
+                    content=("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode(),
+                    request=request,
+                )
+            return httpx.Response(401, json={"error": {"message": "private-fixture " + CUSTOM_KEY}}, request=request)
         if provider == "ark":
             assert str(request.url) == "https://ark.cn-beijing.volces.com/api/v3/responses"
             assert request.headers["Authorization"] == "Bearer " + FAKE_KEY
@@ -104,7 +123,12 @@ def fake_http(port, provider):
         )
 
     httpx.AsyncClient.send = respond
-    spec = {"ark": bridge.ARK_SEED, "raixis": bridge.RAIXIS_SEED, "deepseek": bridge.DEEPSEEK_FLASH}[provider]
+    spec = {
+        "ark": bridge.ARK_SEED,
+        "raixis": bridge.RAIXIS_SEED,
+        "deepseek": bridge.DEEPSEEK_FLASH,
+        "custom": "openai-compatible:fixture-vision",
+    }[provider]
     return main(
         [
             "serve",
@@ -142,9 +166,10 @@ def test_denial():
         patch.object(bridge.Task, "commands"),
         patch.object(bridge, "confirm", return_value=False) as deny,
     ):
+        source = {} if bridge.is_official_build() else {"provider": "ollama", "ollamaModel": "qwen3-vl:4b-instruct"}
         t = bridge.Task()
         try:
-            t.run(req)
+            t.run(dict(req, **source))
         except bridge.Failure as error:
             assert "未共享" in str(error), error
         else:
@@ -152,7 +177,7 @@ def test_denial():
         assert deny.call_count == 1 and t.client is None and t.service.poll() is not None
         print("PASS real probe, simulated No, no capture client")
         try:
-            bridge.Task().run(dict(req, mode="drive", drive=False))
+            bridge.Task().run(dict(req, mode="drive", drive=False, **source))
         except bridge.Failure as error:
             assert "前台控制" in str(error)
         else:
@@ -270,6 +295,47 @@ def test_source_surface():
         print("PASS source DPAPI and direct / local model probes without Raixis login")
 
 
+def test_custom_surface():
+    """Custom OpenAI-compatible endpoint config uses the real DPAPI store; no network here."""
+    with patch.object(bridge, "confirm", return_value=True):
+        saved = bridge.run(
+            dict(
+                op="custom_save",
+                baseUrl="https://api.example.test/v1",
+                model="fixture-vision",
+                sttModel="whisper-1",
+                key=CUSTOM_KEY,
+            )
+        )
+        assert saved["saved"] is True and saved["baseUrl"] == "https://api.example.test/v1"
+        assert CUSTOM_KEY.encode() not in bridge.custom_path().read_bytes()
+        st = bridge.run(dict(op="custom_status"))
+        assert st["saved"] and st["baseUrl"] == "https://api.example.test/v1"
+        assert st["model"] == "fixture-vision" and st["sttModel"] == "whisper-1" and st["hasKey"]
+        spec, _label, cost, env = bridge.task_service("custom", {})
+        assert spec == "openai-compatible:fixture-vision"
+        assert env["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] == "https://api.example.test/v1"
+        assert env["OPENAI_COMPATIBLE_API_KEY"] == CUSTOM_KEY
+        assert bridge.expected_recipient("custom").endswith("the OpenAI-compatible server at api.example.test (planner)")
+        try:
+            bridge.task_service("raixis", {})
+        except bridge.Failure as error:
+            assert "锐识" in str(error)
+        else:
+            raise AssertionError("raixis accepted in a build without accounts")
+        for bad in ("http://example.com/v1", "ftp://example.com", "https://user:pw@example.com/v1", "https://a.test/v1?x=1"):
+            try:
+                bridge.run(dict(op="custom_save", baseUrl=bad, model="m", key=""))
+            except bridge.Failure:
+                pass
+            else:
+                raise AssertionError(f"bad custom url accepted: {bad}")
+        assert bridge.run(dict(op="custom_remove")) == {"saved": False}
+        assert not bridge.custom_path().exists()
+        assert bridge.expected_recipient("custom") == bridge.LOCAL_RECIPIENT
+    print("PASS custom API config, URL validation, DPAPI storage and Raixis removal")
+
+
 def test_terminal():
     done = "SD verified\nSD refused\nSD accepted\nSD terminal done\n"
     for msg in ("say: stopped: example", "log: capture stopped: guard", "c_1 ok=false", "say: ok=false"):
@@ -380,7 +446,10 @@ def test_transport(provider, success=False, *, memory=False, previous=None):
             errors,
         )
         assert lines.count("fixture-request") == 1
-        assert "private-fixture" not in str(events) and FAKE_KEY not in str(events) and DS_KEY not in str(events)
+        # A generic OpenAI-compatible server may echo its own error text; keys must never appear.
+        assert FAKE_KEY not in str(events) and DS_KEY not in str(events) and CUSTOM_KEY not in str(events)
+        if provider != "custom":
+            assert "private-fixture" not in str(events)
         if success:
             assert result.returncode == 0 and not errors
             assert any(e["event"] == "say" and e["text"] == "sample-vision-ok" for e in events)
@@ -396,6 +465,10 @@ def test_transport(provider, success=False, *, memory=False, previous=None):
         if provider == "ark":
             assert any("方舟" in err and "401" in err and "锐识" not in err for err in errors)
             print("PASS synthetic vision request to mocked Ark Beijing, no fallback or body disclosure")
+            return
+        if provider == "custom":
+            assert any("自定义 API" in err and "401" in err for err in errors)
+            print("PASS synthetic vision request to mocked custom OpenAI-compatible endpoint, auth denial")
             return
         assert any("502 / 401" in err and TRACE in err for err in errors)
         for invalid in ("private-fixture", TRACE + "a", TRACE + "\nprivate-fixture"):
@@ -418,6 +491,9 @@ if __name__ == "__main__":
                 os.environ["STARDIVE_CONTEXT_PIPE"] = "1"
         if provider == "ark":
             os.environ["ARK_API_KEY"] = FAKE_KEY
+        elif provider == "custom":
+            os.environ["OPENAI_COMPATIBLE_API_KEY"] = CUSTOM_KEY
+            os.environ["FREEFALL_OPENAI_COMPATIBLE_BASE_URL"] = "https://fixture.invalid/v1"
         elif provider == "deepseek":
             os.environ["DEEPSEEK_API_KEY"] = DS_KEY
             os.environ["FREEFALL_DEEPSEEK_BASE_URL"] = "https://fixture.invalid"
@@ -428,23 +504,24 @@ if __name__ == "__main__":
         os.environ.update(USERPROFILE=home, HOME=home, STARDIVE_DESKTOP_UI="1", RAIXIS_ACCESS_TOKEN="synthetic-only")
         test_terminal()
         test_denial()
-        test_transport("raixis")
-        test_transport("raixis", success=True)
         if expected_edition:
             assert bridge.is_official_build() == (expected_edition == "official")
         if bridge.is_official_build():
+            test_transport("raixis")
+            test_transport("raixis", success=True)
             test_raixis_only_surface()
+            memory = dict(op="memory", provider="raixis")
+            bridge.run(dict(memory, action="toggle", enabled=True))
+            bridge.run(dict(memory, action="add", text="sample-pref"))
+            carried = test_transport("raixis", success=True, memory=True)
+            assert "sample-vision-ok" in str(carried)
+            test_transport("raixis", success=True, memory=True, previous=carried)
+            assert bridge.run(dict(memory, action="read"))["tasks"] == ["describe the test image"]
+            assert not bridge.run(dict(memory, action="clear"))["tasks"]
+            print("PASS packaged memory and follow-up across two fresh services, synthetic screen only")
         else:
             test_source_surface()
-            for provider in ("ark", "deepseek"):
+            test_custom_surface()
+            for provider in ("ark", "deepseek", "custom"):
                 test_transport(provider)
                 test_transport(provider, success=True)
-        memory = dict(op="memory", provider="raixis")
-        bridge.run(dict(memory, action="toggle", enabled=True))
-        bridge.run(dict(memory, action="add", text="sample-pref"))
-        carried = test_transport("raixis", success=True, memory=True)
-        assert "sample-vision-ok" in str(carried)
-        test_transport("raixis", success=True, memory=True, previous=carried)
-        assert bridge.run(dict(memory, action="read"))["tasks"] == ["describe the test image"]
-        assert not bridge.run(dict(memory, action="clear"))["tasks"]
-        print("PASS packaged memory and follow-up across two fresh services, synthetic screen only")
