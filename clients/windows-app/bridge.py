@@ -1498,7 +1498,9 @@ class Task:
                         break
                 except OSError:
                     time.sleep(0.12)
-            probe = sp.run([CLIENT, "--brain", url], timeout=12, env={**env, **service_keys}, **options)
+            # The native client only needs base URLs to name the recipient; never pass it keys.
+            disclosure_env = {k: v for k, v in service_keys.items() if k.endswith("_BASE_URL")}
+            probe = sp.run([CLIENT, "--brain", url], timeout=12, env={**env, **disclosure_env}, **options)
             if probe.returncode or not verified(probe.stdout.decode("utf8", "replace"), self.provider):
                 raise Failure("本机服务身份或接收方不符，已取消共享。")
             if not island:
@@ -1521,6 +1523,7 @@ class Task:
                 env={
                     **env,
                     **pin,
+                    **disclosure_env,
                     "STARDIVE_RESULT": "1",
                     "STARDIVE_GLIDE": "1" if req.get("pointer") is True else "0",
                 },
