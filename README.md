@@ -3,6 +3,16 @@
 <p align="center"><strong>用中文语音控制 Mac 和 Windows。</strong> 先让它指给你看，再决定哪一步交给它。</p>
 <p align="center"><a href="README.en.md">English</a>　·　<a href="https://www.starixs.com/downloads/stardive">下载桌面版</a>　·　<a href="DOUBAO.zh-CN.md">首次设置</a>　·　<a href="#contribute">一起提 PR</a>　·　<a href="docs/design/README.md">设计规范</a>　·　<a href="MCP-CLIENTS.md">MCP 接入</a>　·　<a href="NOTICE.md">许可与致谢</a></p>
 
+> **本仓库说明：仅 Windows 自编译版（无锐识）**
+>
+> 本仓库是基于上游 StarDive 的自编译改动版，**只构建并发布 Windows x64 便携版，不包含锐识账号登录，也不依赖锐识服务**。macOS / Linux 的代码与文档未做改动、未构建、未验证，仅为上游保留。以下上游原文中关于 macOS、DMG、命令行版和锐识账号的说明不适用于本仓库的发布包。
+>
+> - **下载与运行**：见本仓库的 [Releases](../../releases)，下载 `StarDive-Windows-x64-custom-*.zip`，解压后双击 `StarDiveDesktop.exe`（需要 Windows 10/11 x64 与 WebView2 Runtime）。
+> - **配置模型**：设置 → 模型与语音 → 模型与服务，选择「自定义 API（OpenAI 兼容）」并填写 Base URL、模型名称、API Key（本机服务可留空）和可选的云端转写模型；也可选择本机 Ollama、火山方舟或 DeepSeek。配置与密钥用当前 Windows 用户的 DPAPI 加密保存在本机，不随仓库或压缩包分发。
+> - **语音**：支持本机单次录音（SenseVoice / 千问）与**本机连续语音**（自动断句 → 本机转写 → 当前模型 → 本机朗读），以及可选的「云端转写 · 自定义 API」。个人声纹在本机计算，不经过锐识。
+> - **模式与限制**：「预演」只标注不点击；真正操作需选「后台」（不支持 Ctrl/Shift/Alt 等修饰键快捷键）或启用前台控制后用「前台」。原生「打开应用」只匹配应用名称，不接受路径或文件夹。
+> - **构建与上游更新**：见 [Windows 自编译版说明](clients/windows-app/CUSTOM_BUILD.zh-CN.md)。
+
 <p align="center"><img width="348" src="assets/stardive-island-zh.png" alt="macOS 上的 Agent Island 正在听，可随时开口打断"></p>
 
 **StarDive** 由 [Starixs](https://github.com/starixs/StarDive) 基于 [Freefall](https://github.com/walidboulanouar/freefall) 独立开发，针对 macOS 和 Windows 上的中文语音操作做了优化。你可以用语音或文字让它指出按钮、预演步骤，也可以授权它帮你点击和输入。

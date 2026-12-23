@@ -3,6 +3,10 @@
 <p align="center"><strong>Control your Mac or Windows PC in Mandarin.</strong> Ask for a pointer, preview the steps, or let StarDive click and type.</p>
 <p align="center"><a href="README.md">中文</a> · <a href="https://www.starixs.com/downloads/stardive/en">Download</a> · <a href="#contribute">Contribute</a> · <a href="MCP-CLIENTS.md">MCP clients</a> · <a href="docs/design/README.md">Design</a> · <a href="NOTICE.md">License and credits</a></p>
 
+> **About this repository: Windows-only self-built edition (no Raixis)**
+>
+> This repository is a modified self-build of upstream StarDive. **Only a Windows x64 portable build is produced and released; it has no Raixis account login and does not depend on Raixis services.** macOS and Linux code and documentation are unchanged, unbuilt and unverified. See the Chinese [Windows self-build notes](clients/windows-app/CUSTOM_BUILD.zh-CN.md) and the [Releases](../../releases) for the portable ZIP (`StarDiveDesktop.exe`, WebView2 required). Configure a custom OpenAI-compatible API, local Ollama, Volcengine Ark or DeepSeek under Settings → Models & Voice.
+
 <p align="center"><img width="348" src="assets/stardive-island-en.png" alt="Agent Island on macOS listening, with a Stop button"></p>
 
 [Starixs](https://github.com/starixs/StarDive) built **StarDive** on [Freefall](https://github.com/walidboulanouar/freefall) and optimized it for Mandarin voice control on macOS and Windows. Speak or type a request to find a button, preview the steps or authorize a click or keystroke.
